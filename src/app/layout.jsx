@@ -4,7 +4,7 @@ import WithNProgress from "@/components/WithNProgress";
 import WithNextTheme from "@/components/WithNextTheme";
 import Footer from "@/components/Layout/Footer";
 
-const pkgVer = process.env.npm_package_version || (await import("@/../package.json")).version;
+const pkgVer = process.env.APP_VERSION;
 
 const geistSans = localFont({
   src: "./fonts/GeistVF.woff",

@@ -6,8 +6,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import WithNextTheme from "@/components/WithNextTheme";
 import WithNProgress from "@/components/WithNProgress";
 import localFont from "next/font/local";
+import "./globals.css";
 
-const pkgVer = process.env.npm_package_version || (await import("@/../package.json")).version;
+const pkgVer = process.env.APP_VERSION;
 
 const geistSans = localFont({
   src: "./fonts/GeistVF.woff",

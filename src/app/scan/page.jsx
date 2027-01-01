@@ -2,9 +2,9 @@ import QRScannerCard from "@/components/QRScannerCard"
 
 const ScanQRPage = () => {
   return (
-    <main>
+    <div>
       <QRScannerCard />
-    </main>
+    </div>
   )
 }
 

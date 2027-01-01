@@ -3,21 +3,25 @@
 import { useState, useEffect, useRef } from "react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { CameraOffIcon, FlashlightIcon as FlashlightOnIcon, Copy, ExternalLink, Loader2Icon, UploadIcon, CameraIcon, FlashlightOffIcon, RotateCcwIcon } from "lucide-react"
+import { CameraOffIcon, FlashlightIcon as FlashlightOnIcon, Copy, ExternalLink, Loader2Icon, UploadIcon, CameraIcon, FlashlightOffIcon, RotateCcwIcon, ClipboardPasteIcon, CircleCheckIcon, ImageDownIcon } from "lucide-react"
 import { Textarea } from "./ui/textarea"
 import QrScanner from "qr-scanner"
 import throttle from "lodash.throttle"
-import { copyToClipboard } from "@/lib/utils"
+import { copyToClipboard, isSafeLink } from "@/lib/utils"
 import { toast } from "sonner"
 import debounce from "lodash.debounce"
 import { ThemeToggle } from "./ThemeToggle"
-import { Input } from "./ui/input";
+import { decodeQRImage, toImageDataUrl, MAX_IMAGE_BYTES } from "@/lib/qrSource"
 
 
 export default function QRScannerCard() {
   const videoRef = useRef(null)
-  const [QRScannerObj, setQRScannerObj] = useState()
+  const fileInputRef = useRef(null)
+  const scannerRef = useRef(null)
+  const stopLaterRef = useRef(null)
+  const lastCameraResultRef = useRef('')
   const [scannedResult, setScannedResult] = useState('')
+  const [scanCount, setScanCount] = useState(0)
   const [expandedResult, setExpandedResult] = useState(false)
   const [isScanning, setIsScanning] = useState(false)
   const [facingMode, setFacingMode] = useState("environment")
@@ -25,151 +29,261 @@ export default function QRScannerCard() {
   const [isFlashExist, setIsFlashExist] = useState(false)
   const [flashOn, setFlashOn] = useState(false)
   const [loadingScanner, setLoadingScanner] = useState(true)
+  const [imageText, setImageText] = useState('')
+  const [isDragging, setIsDragging] = useState(false)
 
-  const QRScannerOptions = {
-    returnDetailedScanResult: true,
-    // onDecodeError: handleScanError,
-    // maxScansPerSecond: 25,
-    highlightScanRegion: true,
-    highlightCodeOutline: true,
+  // only touches refs and state setters, so the listeners registered once can call it
+  const showResult = (data) => {
+    setScannedResult(data);
+    // remounts the highlight so its animation plays again
+    setScanCount((count) => count + 1);
+    toast.success("QR Scanned");
+  }
+
+  const stopCamera = () => {
+    stopLaterRef.current?.cancel();
+    scannerRef.current?.stop();
+    setIsScanning(false);
+    setLoadingScanner(false);
+    setFlashOn(false);
+  }
+
+  const startScanning = async () => {
+    const qrScanner = scannerRef.current;
+    if (!qrScanner) return;
+
+    stopLaterRef.current?.cancel();
+    lastCameraResultRef.current = '';
+    setLoadingScanner(true);
+
+    try {
+      await qrScanner.start();
+      // stopped or left the page while the camera was still opening
+      if (scannerRef.current !== qrScanner || !videoRef.current?.srcObject) return;
+
+      setIsScanning(true);
+      QrScanner.listCameras(true).then(setCameraList);
+      qrScanner.hasFlash().then(setIsFlashExist);
+    } catch (err) {
+      if (scannerRef.current !== qrScanner) return;
+
+      // qr-scanner throws strings, the browser throws Error objects
+      const message = String(err?.message || err);
+      console.error("Error while trying to start QR Scanner", message);
+
+      if (!message.toLowerCase().includes("camera not found")) {
+        toast.error("Error while trying to start QR Scanner. Err: " + message);
+        return;
+      }
+
+      const permission = await navigator.permissions?.query({ name: "camera" }).catch(() => null);
+      toast.error(permission?.state === "denied"
+        ? "Camera access is denied. Reset the camera permission in your browser settings, or scan an image instead."
+        : "No camera available. You can still upload, paste or drop an image.");
+    } finally {
+      if (scannerRef.current === qrScanner) setLoadingScanner(false);
+    }
   }
 
   useEffect(() => {
+    // stop the camera a while after the code was last seen
+    const stopLater = debounce(stopCamera, 6000)
 
-    let qrScanner;
-
-    const debStopScan = debounce(async () => {
-      await qrScanner.stop();
-      setIsScanning(false)
-    }, 6000)
-
-    const handleResult = throttle(async (scanResult) => {
-      setScannedResult(scanResult.data);
-      toast.success("QR Scanned");
-      debStopScan();
+    const handleResult = throttle((scanResult) => {
+      // the camera keeps seeing the same code, so announce it only once
+      if (scanResult.data !== lastCameraResultRef.current) {
+        lastCameraResultRef.current = scanResult.data;
+        showResult(scanResult.data);
+      }
+      stopLater();
     }, 3000, { trailing: false })
 
-    qrScanner = new QrScanner(videoRef.current, handleResult, QRScannerOptions);
+    const qrScanner = new QrScanner(videoRef.current, handleResult, {
+      returnDetailedScanResult: true,
+      highlightScanRegion: true,
+      highlightCodeOutline: true,
+    });
 
-    setQRScannerObj(qrScanner)
+    scannerRef.current = qrScanner;
+    stopLaterRef.current = stopLater;
+    startScanning();
 
     return () => {
-      if (QRScannerObj) {
-        QRScannerObj.stop()
-        QRScannerObj.destroy()
-      }
+      handleResult.cancel();
+      stopLater.cancel();
+      qrScanner.destroy();
+      qrScanner.$overlay?.remove();
+      scannerRef.current = null;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const startScanning = async () => {
+  const scanImageSource = async (source) => {
+    if (source instanceof Blob && source.size > MAX_IMAGE_BYTES) {
+      toast.error("Sorry, image file size must be under 10mb");
+      return;
+    }
 
-    setLoadingScanner(true);
+    try {
+      const data = await decodeQRImage(source);
+      // a running camera could otherwise replace this result
+      stopCamera();
+      setImageText('');
+      showResult(data);
+    } catch (err) {
+      toast.error(err?.message === "invalid-image" ? "That is not a readable image" : "QR Code Not Found");
+    }
+  }
 
-    await QRScannerObj.start().then(() => {
-      setIsScanning(true);
+  const scanImageText = (text) => {
+    const dataUrl = toImageDataUrl(text);
+    if (dataUrl) {
+      scanImageSource(dataUrl);
+    } else if (/^\s*https?:\/\//i.test(text)) {
+      toast.error("Web links are not loaded. Copy or save the image itself instead.");
+    } else {
+      toast.error("Not an image data URL or base64 image");
+    }
+  }
 
-      QrScanner.listCameras(true).then((cameras) => {
-        console.log(cameras);
-        setCameraList(cameras)
-      });
+  // handles both paste (clipboardData) and drop (dataTransfer)
+  const scanTransfer = (transfer) => {
+    const file = Array.from(transfer?.files || []).find((item) => item.type.startsWith("image/"));
+    if (file) {
+      scanImageSource(file);
+      return;
+    }
 
-      QRScannerObj.hasFlash().then((result) => {
-        setIsFlashExist(result);
-      });
-    }).catch((err) => {
-      if (err.toLowerCase().includes("camera not found")) {
-        navigator.permissions.query({ name: "camera" }).then((permission) => {
-          if (permission.state === "denied") {
-            toast.error("Camera access is denied. Please reset your camera permission in browser settings. Err: " + err);
-          } else if (permission.state === "granted") {
-            console.error("Camera access is granted but we cannot find/use any camera in your device. Try to check your camera hardware");
-          } else {
-            console.error("Please grant access to your camera");
-          }
-        }).catch((err) => {
-          console.error("Error while trying to check camera permission", err);
-
-          console.error("Camera not found or permission is not given. Try to reset camera permission");
-        });
-      } else {
-        toast.error("Error while trying to start QR Scanner. Err:" + err);
-      }
-
-      console.log("Checking for camera in this device");
-      QrScanner.hasCamera().then((result) => {
-        if (result) {
-          console.log("Camera exist in this device");
-        }
-      }).catch((err) => {
-        console.error("error checking if device has camera", err);
-      });
-    }).finally(() => setLoadingScanner(false));
+    const text = transfer?.getData("text/uri-list") || transfer?.getData("text/plain");
+    if (text) {
+      scanImageText(text);
+    } else {
+      toast.error("No image found");
+    }
   }
 
   useEffect(() => {
-    if (QRScannerObj) {
-      startScanning();
+    const handlePaste = (ev) => {
+      // leave normal pasting into text fields alone
+      const isTyping = ev.target.closest?.("input, textarea, [contenteditable='true']");
+      if (isTyping && !ev.clipboardData.files.length) return;
+      ev.preventDefault();
+      scanTransfer(ev.clipboardData);
+    }
+
+    const handleDragOver = (ev) => {
+      ev.preventDefault(); // without this the browser opens the dropped file
+      ev.dataTransfer.dropEffect = "copy";
+      setIsDragging(true);
+    }
+
+    const handleDragLeave = (ev) => {
+      // relatedTarget is empty only when the pointer leaves the window
+      if (!ev.relatedTarget) setIsDragging(false);
+    }
+
+    const handleDrop = (ev) => {
+      ev.preventDefault();
+      setIsDragging(false);
+      scanTransfer(ev.dataTransfer);
+    }
+
+    const handleDragEnd = () => setIsDragging(false);
+
+    const listeners = {
+      paste: handlePaste,
+      dragover: handleDragOver,
+      dragleave: handleDragLeave,
+      drop: handleDrop,
+      dragend: handleDragEnd,
+    }
+    Object.entries(listeners).forEach(([name, listener]) => window.addEventListener(name, listener));
+
+    return () => {
+      Object.entries(listeners).forEach(([name, listener]) => window.removeEventListener(name, listener));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [QRScannerObj])
+  }, [])
+
+  // for touch devices, which have no Ctrl+V or drag and drop
+  const pasteFromClipboard = async () => {
+    try {
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const imageType = item.types.find((type) => type.startsWith("image/"));
+        if (imageType) {
+          scanImageSource(await item.getType(imageType));
+          return;
+        }
+      }
+      for (const item of items) {
+        if (item.types.includes("text/plain")) {
+          scanImageText(await (await item.getType("text/plain")).text());
+          return;
+        }
+      }
+      toast.error("No image in the clipboard");
+    } catch (err) {
+      console.error(err?.message || err);
+      toast.error("Cannot read the clipboard. Allow the permission, or press Ctrl+V.");
+    }
+  }
+
+  const submitImageText = (ev) => {
+    ev.preventDefault();
+    if (imageText.trim()) scanImageText(imageText);
+  }
 
   const toggleScanning = async () => {
-    console.log(isScanning ? 'Stopping camera...' : 'Starting camera...')
     if (isScanning) {
-      await QRScannerObj.stop()
-      setIsScanning(!isScanning);
+      stopCamera();
     } else {
       await startScanning();
     }
   }
 
   const toggleFlash = async () => {
-    console.log(flashOn ? 'Turning flash off...' : 'Turning flash on...')
-    if (flashOn) {
-      await QRScannerObj.turnFlashOff();
-    } else {
-      await QRScannerObj.turnFlashOn();
+    try {
+      if (flashOn) {
+        await scannerRef.current.turnFlashOff();
+      } else {
+        await scannerRef.current.turnFlashOn();
+      }
+      setFlashOn(!flashOn)
+    } catch (err) {
+      console.error("Error while trying to toggle flash", err);
+      toast.error("Cannot toggle the flashlight");
     }
-    setFlashOn(!flashOn)
   }
 
-  const switchCamera = () => {
+  const switchCamera = async () => {
     const newPreferredCamera = facingMode === "user" ? "environment" : "user";
-    QRScannerObj.setCamera(newPreferredCamera).then(() => {
+    try {
+      await scannerRef.current.setCamera(newPreferredCamera);
       setFacingMode(newPreferredCamera);
-    }).catch((err) => {
+      setFlashOn(false);
+      setIsFlashExist(await scannerRef.current.hasFlash());
+    } catch (err) {
       console.error("Error while trying to switch camera", err);
-    });
+    }
   }
 
   const uploadImage = () => {
-    document.getElementById("qrImageFile").click();
+    fileInputRef.current.click();
   }
 
   const scanUploadedImage = (ev) => {
     const file = ev.target.files[0];
-    QrScanner.scanImage(file, { returnDetailedScanResult: true, })
-      .then(scanResult => {
-        setScannedResult(scanResult.data);
-        toast.success("QR Scanned");
-      })
-      .catch(() => {
-        toast.error("QR Code Not Found");
-      });
+    // allows picking the same file again
+    ev.target.value = "";
+    if (file) scanImageSource(file);
   }
 
-  const copyText = () => {
-    copyToClipboard(scannedResult);
-    toast.success("Text Copied");
-  }
-
-  const isValidUrl = (string) => {
-    try {
-      new URL(string)
-      return true
-    } catch (_) {
-      return false
+  const copyText = async () => {
+    if (await copyToClipboard(scannedResult) === false) {
+      toast.error("Cannot copy the text");
+    } else {
+      toast.success("Text Copied");
     }
   }
 
@@ -188,23 +302,53 @@ export default function QRScannerCard() {
           <div className="w-full h-dvh flex justify-center relative">
             <div className="bg-muted-foreground w-full flex items-center justify-center">
               {!isScanning && (
-                <div className="absolute inset-0 flex flex-col gap-2 items-center justify-center text-muted text-sm">
-                  {loadingScanner ? (
-                    <>
-                      <Loader2Icon className="size-16 animate-spin" />
-                      <p>{loadingScanner && "Starting Scanner"}</p>
-                    </>
-                  ) : (
-                    <>
-                      <CameraOffIcon className="w-16 h-16" />
-                      <p>Scanner Currently Off</p>
-                      <Button variant="outline" className="bg-muted-background mt-4" onClick={startScanning}>
-                        Start Scan
-                      </Button>
-                    </>
-                  )}
+                <div className="absolute inset-0 overflow-y-auto text-muted text-sm">
+                  {/* the padding keeps this clear of the header, result box and side buttons */}
+                  <div className="min-h-full flex flex-col gap-2 items-center justify-center px-20 pt-16 pb-28">
+                    {loadingScanner ? (
+                      <>
+                        <Loader2Icon className="size-16 animate-spin" />
+                        <p>Starting Scanner</p>
+                      </>
+                    ) : (
+                      <>
+                        <CameraOffIcon className="w-16 h-16" />
+                        <p>Scanner Currently Off</p>
+                        <Button variant="outline" className="text-foreground mt-2" onClick={startScanning}>
+                          <CameraIcon className="mr-2 size-4" />Start Scan
+                        </Button>
+                      </>
+                    )}
+
+                    <div className="w-full max-w-xs flex flex-col gap-2 mt-4">
+                      <p className="text-center text-xs">or scan from an image</p>
+                      <div className="flex flex-wrap justify-center gap-2">
+                        <Button variant="outline" size="sm" className="text-foreground" onClick={uploadImage}>
+                          <UploadIcon className="mr-2 size-4" />Upload
+                        </Button>
+                        <Button variant="outline" size="sm" className="text-foreground" onClick={pasteFromClipboard}>
+                          <ClipboardPasteIcon className="mr-2 size-4" />Paste
+                        </Button>
+                      </div>
+                      <p className="text-center text-xs">You can also drop an image here or press Ctrl+V</p>
+                      <form onSubmit={submitImageText} className="flex flex-col gap-2 mt-2">
+                        <Textarea
+                          aria-label="Image data URL or base64"
+                          placeholder="Paste a data URL or base64 image"
+                          className="min-h-16 bg-background text-foreground text-xs break-all"
+                          spellCheck={false}
+                          value={imageText}
+                          onChange={(ev) => setImageText(ev.target.value)}
+                        />
+                        <Button type="submit" variant="outline" size="sm" className="text-foreground" disabled={!imageText.trim()}>
+                          Decode Text
+                        </Button>
+                      </form>
+                    </div>
+                  </div>
                 </div>
               )}
+              <input type="file" accept="image/*" ref={fileInputRef} className="hidden" onChange={scanUploadedImage} />
               <video className={isScanning ? "" : "-z-10"} ref={videoRef}></video>
             </div>
             <div className="absolute bottom-28 left-2 right-2 flex justify-between dark">
@@ -229,7 +373,6 @@ export default function QRScannerCard() {
                 // disabled
                 >
                   <UploadIcon className="svg" />
-                  <Input type="file" accept="image/*" name="qrImageFile" id="qrImageFile" className="hidden" hidden onChange={scanUploadedImage} />
                 </Button>
               </div>
               <div className="flex flex-col gap-4">
@@ -261,12 +404,19 @@ export default function QRScannerCard() {
             </div>
           </div>
           <Card className={`absolute rounded-b-none border-b-0 bottom-0 left-0 right-0 ${expandedResult ? "" : "h-24"}`}>
+            {scanCount > 0 && (
+              <div key={scanCount} aria-hidden="true" className="scan-highlight pointer-events-none absolute inset-0 rounded-t-xl">
+                <span className="scan-highlight-badge absolute -top-3 left-3 flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white">
+                  <CircleCheckIcon className="size-3.5" />Scanned
+                </span>
+              </div>
+            )}
             <CardContent className="flex justify-center items-center px-4 py-8 relative h-full">
               <div className={`w-full flex items-center gap-4  ${expandedResult ? "items-stretch" : ""}`}>
                 {scannedResult ? (
                   <>
                     {expandedResult ? (
-                      <Textarea className="text-sm min-h-32 disabled:opacity-100" disabled value={scannedResult} />
+                      <Textarea className="text-sm min-h-32" readOnly value={scannedResult} />
                     ) : (
                       <>
                         <p className="text-sm w-full truncate p-2 border rounded"> {scannedResult} </p>
@@ -274,12 +424,12 @@ export default function QRScannerCard() {
                     )}
                   </>
                 ) : (
-                  <p className="text-sm text-muted-foreground py-2 text-center w-full">Scan a QR Code with your camera, the result will be displayed here</p>
+                  <p className="text-sm text-muted-foreground py-2 text-center w-full">Scan a QR Code with your camera or from an image, the result will be displayed here</p>
                 )}
                 {scannedResult && (
                   <div className={`flex items-center gap-4 ${expandedResult ? "flex-col justify-around" : ""}`}>
-                    {isValidUrl(scannedResult) && (
-                      <Button size="icon" title="Open Link in New Tab">
+                    {isSafeLink(scannedResult) && (
+                      <Button size="icon" title="Open Link in New Tab" asChild>
                         <a href={scannedResult} target="_blank" rel="noreferrer noopener">
                           <ExternalLink className="h-4 w-4" />
                         </a>
@@ -302,6 +452,14 @@ export default function QRScannerCard() {
           </Card>
         </CardContent>
       </Card >
+      {isDragging && (
+        <div className="pointer-events-none fixed inset-0 z-50 bg-background/80 p-4">
+          <div className="flex h-full flex-col items-center justify-center gap-3 rounded-xl border-4 border-dashed border-primary text-center">
+            <ImageDownIcon className="size-16" />
+            <p className="font-semibold">Drop the QR image to scan it</p>
+          </div>
+        </div>
+      )}
     </div >
   )
 }

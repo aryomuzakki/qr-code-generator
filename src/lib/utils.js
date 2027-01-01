@@ -5,6 +5,20 @@ export function cn(...inputs) {
   return twMerge(clsx(inputs));
 }
 
+// a scanned code is untrusted, so only offer to open these kinds of link
+export function isSafeLink(text) {
+  try {
+    return ["http:", "https:", "mailto:", "tel:"].includes(new URL(text).protocol)
+  } catch (_) {
+    return false
+  }
+}
+
+// qr-code-styling keeps one byte per character, so hand it UTF-8 bytes
+export function toUtf8ByteString(text) {
+  return Array.from(new TextEncoder().encode(text), (byte) => String.fromCharCode(byte)).join("")
+}
+
 export async function copyToClipboard(text) {
   try {
     await navigator.clipboard.writeText(text);

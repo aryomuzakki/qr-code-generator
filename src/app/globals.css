@@ -114,3 +114,33 @@ body {
     @apply bg-background text-foreground;
   }
 }
+
+/* result box highlight after a successful scan */
+@keyframes scan-highlight {
+  0% { box-shadow: 0 0 0 0 rgb(16 185 129 / 0.8), inset 0 0 0 3px rgb(16 185 129); background-color: rgb(16 185 129 / 0.25); }
+  15% { box-shadow: 0 0 0 10px rgb(16 185 129 / 0), inset 0 0 0 3px rgb(16 185 129); }
+  16% { box-shadow: 0 0 0 0 rgb(16 185 129 / 0.8), inset 0 0 0 3px rgb(16 185 129); }
+  30% { box-shadow: 0 0 0 10px rgb(16 185 129 / 0), inset 0 0 0 3px rgb(16 185 129); background-color: rgb(16 185 129 / 0.08); }
+  80% { box-shadow: inset 0 0 0 3px rgb(16 185 129); background-color: transparent; }
+  100% { box-shadow: inset 0 0 0 3px rgb(16 185 129 / 0); }
+}
+
+@keyframes scan-highlight-badge {
+  0%, 80% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+.scan-highlight {
+  animation: scan-highlight 5s ease-out forwards;
+}
+
+.scan-highlight-badge {
+  animation: scan-highlight-badge 5s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scan-highlight {
+    box-shadow: inset 0 0 0 3px rgb(16 185 129);
+    animation: scan-highlight-badge 5s step-end forwards;
+  }
+}
