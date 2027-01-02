@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Download, Loader2Icon, QrCode } from "lucide-react"
 import QRCodeStyling from "qr-code-styling"
+import { toUtf8ByteString } from "@/lib/utils"
 import ColorPicker from "./ColorPicker"
 import { Label } from "./ui/label"
 import { ThemeToggle } from "./ThemeToggle"
@@ -54,6 +55,32 @@ const CORNER_DOT_OPTIONS = {
   "classy-rounded": "Classy-Rounded",
 }
 
+// the most that fits in one code at the highest error correction level
+const MAX_DATA_BYTES = 1273
+
+const NUMBER_LIMITS = {
+  size: [400, 1000],
+  margin: [0, 100],
+  imageSize: [0.1, 0.5],
+  imageMargin: [0, 50],
+}
+
+// the number inputs hold whatever was typed, including nothing or huge values
+const clamp = (value, [min, max]) => Math.min(max, Math.max(min, Number(value) || min))
+
+const toLibraryOptions = (options) => ({
+  ...options,
+  data: toUtf8ByteString(options.data),
+  width: clamp(options.width, NUMBER_LIMITS.size),
+  height: clamp(options.height, NUMBER_LIMITS.size),
+  margin: clamp(options.margin, NUMBER_LIMITS.margin),
+  imageOptions: {
+    ...options.imageOptions,
+    imageSize: clamp(options.imageOptions.imageSize, NUMBER_LIMITS.imageSize),
+    margin: clamp(options.imageOptions.margin, NUMBER_LIMITS.imageMargin),
+  },
+})
+
 const QR_DEFAULT_OPTIONS = {
   width: 400,
   height: 400,
@@ -99,6 +126,7 @@ export default function QRGeneratorCard() {
 
   const [inputText, setInputText] = useState('Hello QR');
   const [characterCount, setCharacterCount] = useState(inputText.length);
+  const isTooLong = new TextEncoder().encode(inputText).length > MAX_DATA_BYTES;
 
   const [withCenterImg, setWithCenterImg] = useState(true);
   const [centerImgSrc, setCenterImgSrc] = useState("/assets/img/R logo no outline.png");
@@ -126,18 +154,21 @@ export default function QRGeneratorCard() {
 
   useEffect(() => {
     try {
-      setQRCodeObj(new QRCodeStyling(QRMainOptions));
+      setQRCodeObj(new QRCodeStyling(toLibraryOptions(QRMainOptions)));
     } catch (err) {
       console.log(err);
       toast.error("Error trying to generate QR Code. Please check input data or other settings");
     }
 
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // frees an uploaded logo once it is replaced or the page is left
+  useEffect(() => {
     return () => {
       centerImgSrc.startsWith("blob") && URL.revokeObjectURL(centerImgSrc);
     }
-
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [centerImgSrc])
 
   useEffect(() => {
     if (!QRRef.current) return;
@@ -153,7 +184,7 @@ export default function QRGeneratorCard() {
     e.preventDefault()
 
     try {
-      QRCodeObj && QRCodeObj?.update(QRMainOptions);
+      QRCodeObj && QRCodeObj?.update(toLibraryOptions(QRMainOptions));
     } catch (err) {
       console.log(err);
       toast.error("Error trying to generate QR Code. Please check input data or other settings");
@@ -162,7 +193,7 @@ export default function QRGeneratorCard() {
 
   useEffect(() => {
     try {
-      QRCodeObj && QRCodeObj?.update(QRMainOptions);
+      QRCodeObj && QRCodeObj?.update(toLibraryOptions(QRMainOptions));
 
       // check if different to default
       const { data: curData, ...curOpt } = QRMainOptions;
@@ -202,6 +233,8 @@ export default function QRGeneratorCard() {
                   ...QR_DEFAULT_OPTIONS,
                   data: prevValue.data,
                 }));
+                setWithCenterImg(true);
+                setCenterImgSrc(QR_DEFAULT_OPTIONS.image);
                 // reset file input
                 document.getElementById("centerImage").value = "";
               }
@@ -220,7 +253,7 @@ export default function QRGeneratorCard() {
               <div className="space-y-2">
                 <div className="relative">
                   <Label htmlFor="qrInput">Data</Label>
-                  <p className={`absolute text-muted-foreground text-right text-xs right-0.5 bottom-0 ${characterCount === 0 || characterCount > 1273 ? "text-red-600" : ""}`}>{characterCount}</p>
+                  <p className={`absolute text-muted-foreground text-right text-xs right-0.5 bottom-0 ${characterCount === 0 || isTooLong ? "text-red-600" : ""}`}>{characterCount}</p>
                 </div>
                 <Textarea
                   id="qrInput"
@@ -230,7 +263,7 @@ export default function QRGeneratorCard() {
                     setInputText(e.target.value);
                     setCharacterCount(e.target.value.length);
 
-                    if (e.target.value.length > 1273) return;
+                    if (new TextEncoder().encode(e.target.value).length > MAX_DATA_BYTES) return;
 
                     setQRMainOptions(prevValue => ({
                       ...prevValue,
@@ -240,10 +273,10 @@ export default function QRGeneratorCard() {
                   placeholder="Type here ..."
                   className={`w-full ${characterCount === 0 && "ring-1 ring-red-600/70 focus-visible:ring-red-600/70"}`}
                 />
-                {(characterCount === 0 || characterCount > 1273) && (
+                {(characterCount === 0 || isTooLong) && (
                   <p className="text-red-700 dark:text-red-400 text-xs font-semibold dark:font-light h-0 !mt-1">
                     {characterCount === 0 && "Required"}
-                    {characterCount > 1273 && "Maximum 1273 character"}
+                    {isTooLong && "Maximum 1273 bytes (emoji and non-Latin letters use more than one)"}
                   </p>
                 )}
               </div>

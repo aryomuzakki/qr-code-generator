@@ -1,8 +1,12 @@
 import nextPWA from "next-pwa";
+import packageJson from "./package.json" with { type: "json" };
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   poweredByHeader: false,
+  env: {
+    APP_VERSION: packageJson.version,
+  },
   async headers() {
     return [
       {
@@ -19,6 +23,14 @@ const nextConfig = {
           {
             key: 'Referrer-Policy',
             value: 'strict-origin-when-cross-origin',
+          },
+          {
+            key: 'Permissions-Policy',
+            value: 'camera=(self), microphone=(), geolocation=()',
+          },
+          {
+            key: 'Content-Security-Policy',
+            value: "base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
           },
         ],
       },
